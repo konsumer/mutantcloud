@@ -1010,11 +1010,14 @@ dialog.wide {
   aspect-ratio: 2 / 1;
 }
 
+/* the emulator's embed page starts with a 45px bar that only links to its own site: crop it */
 .emuframe iframe {
+  --bar: 45px;
   position: absolute;
-  inset: 0;
+  top: calc(-1 * var(--bar));
+  left: 0;
   width: 100%;
-  height: 100%;
+  height: calc(100% + var(--bar));
   border: 0;
 }
 

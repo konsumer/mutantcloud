@@ -230,7 +230,7 @@ function emuFor(e) {
 }
 const canTry = (e, a) => !!e && e.kind === 'firmware' && e.emulator !== false && isPackage(a) && !a.missing && !a.invalid
 const emuDev = (a) => (deviceName(a.product) === 'FM1' ? 'fm1' : 'smk37')
-const emuUrl = (dev, f, embed) => `${EMU}${dev === 'smk37' ? 'smk37/' : ''}?package=${encodeURIComponent(f.pkg)}&name=${encodeURIComponent(f.name)}${embed ? '&embed=1' : ''}`
+const emuUrl = (dev, f) => `${EMU}${dev === 'smk37' ? 'smk37/' : ''}?package=${encodeURIComponent(f.pkg)}&name=${encodeURIComponent(f.name)}&embed=1`
 
 // a card's buttons: the maker's website leads when there is one, then how to get it (installer or files),
 // a browser demo, and the source. The same page never gets two buttons.
@@ -960,8 +960,8 @@ async function trySheet(e, arg) {
     `<h2 id="dlg-title">Try ${esc(e.name)}${version ? ` <span class="mono">${esc(version)}</span>` : ''}</h2>
     <p class="by">The real firmware, running in your browser in the <a href="https://github.com/joakimeriksson/fm1-emu" target="_blank" rel="noopener">FM-1 emulator</a>. Press Start, then play it with your mouse, computer keyboard or a MIDI keyboard.</p>
     ${devs.length > 1 ? `<div class="seg emu-devs">${devs.map((d) => `<a class="${d === dev ? 'on' : ''}" href="#/try/${esc(e.id)}/${d}">${esc(DATA.devices[d] || d)}</a>`).join('')}</div>` : ''}
-    <div class="emuframe${dev === 'smk37' ? ' smk' : ''}"><iframe src="${esc(emuUrl(dev, f, true))}" title="${esc(e.name)} in the FM-1 emulator" allow="autoplay; midi; fullscreen" loading="eager"></iframe></div>
-    <div class="actions">${ext(emuUrl(dev, f, false), 'Open the full emulator ↗', 'btn')}${own ? ext(own.url, `${own.label} (the maker's) ↗`, 'btn') : ''}<a class="btn ghost" href="#/p/${esc(e.id)}">Back to ${esc(e.name)}</a></div>`,
+    <div class="emuframe${dev === 'smk37' ? ' smk' : ''}"><iframe src="${esc(emuUrl(dev, f))}" title="${esc(e.name)} in the FM-1 emulator" allow="autoplay; midi; fullscreen" loading="eager"></iframe></div>
+    <div class="actions">${own ? ext(own.url, `${own.label} (the maker's) ↗`, 'btn') : ''}<a class="btn ghost" href="#/p/${esc(e.id)}">Back to ${esc(e.name)}</a></div>`,
     hue(e.id)
   )
   dlg.classList.add('wide')
