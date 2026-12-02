@@ -120,8 +120,8 @@ export function chipOf(e) {
 // the list filters, shared by the site's links and the JSON endpoints:
 //   device, kind (firmware | tool | all), tag, author, base, deviceId (exact: "FM-1_961"), q (all words must match),
 //   chip=new (saves on newer FM-1s: 'new' or 'any'), file=yes (firmware with an installable file for the device;
-//   tools aren't filtered by it)
-export const FILTERS = ['device', 'kind', 'tag', 'author', 'base', 'deviceId', 'chip', 'file', 'q']
+//   tools aren't filtered by it), favorites (a GitHub login: what they starred; the worker looks it up, see listResponse)
+export const FILTERS = ['device', 'kind', 'tag', 'author', 'base', 'deviceId', 'chip', 'file', 'favorites', 'q']
 export function matches(e, f) {
   if (f.file === 'yes' && e.kind === 'firmware' && !hasFile(e, f.device)) return false
   if (f.chip && !['new', 'any'].includes(chipOf(e))) return false

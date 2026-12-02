@@ -15,18 +15,19 @@ const baseEntry = (b) => {
   const repo = DATA.bases[b]?.repo?.toLowerCase()
   return repo && DATA.entries.find((e) => e.repo && e.repo.toLowerCase() === repo)
 }
-let ME = { user: null, manages: [] }
+let ME = { user: null, manages: [], favorites: [] }
 
 // the list's filters live in the URL, so any combination is a link:
 //   ?author=konsumer&device=fm1   ?device=smk37   ?base=felucca&tag=drums   ?kind=tool   ?chip=new (saves on newer FM-1s)
 // the site opens on FM1 firmware that has an FM1 package to install; ?device=all shows every device, ?file=any
 // firmware without a package too
-const DEFAULTS = { q: '', kind: 'firmware', device: 'fm1', tag: '', author: '', base: '', deviceId: '', chip: '', file: 'yes', sort: 'updated' }
+const DEFAULTS = { q: '', kind: 'firmware', device: 'fm1', tag: '', author: '', base: '', deviceId: '', chip: '', file: 'yes', favorites: '', sort: 'updated' }
 const state = { ...DEFAULTS }
 function readUrl() {
   const p = new URLSearchParams(location.search)
   for (const k of Object.keys(DEFAULTS)) state[k] = p.get(k) || DEFAULTS[k]
   state.author = state.author.toLowerCase()
+  state.favorites = state.favorites.toLowerCase()
 }
 readUrl()
 const query = (st) => {
@@ -255,11 +256,73 @@ function cardButtons(e) {
   })
 }
 
+// --- favorites ------------------------------------------------------------
+
+let ME_READY = Promise.resolve() // settles once we know who you are
+const myLogin = () => ME.user?.login.toLowerCase()
+const isFav = (id) => !!ME.user && ME.favorites.includes(id)
+const favLabel = (on) => (on ? 'Remove from your favorites' : 'Add to your favorites')
+const favButton = (e) => `<button type="button" class="fav" data-fav="${esc(e.id)}" aria-pressed="${isFav(e.id)}" aria-label="${favLabel(isFav(e.id))}" title="${favLabel(isFav(e.id))}"></button>`
+const favsUrl = (login) => query({ ...DEFAULTS, favorites: login, kind: 'all', device: 'all', file: 'any' })
+
+// whose favorites the list is filtered by (null: still loading)
+let FAVS = { login: '', ids: null }
+function favIds() {
+  const login = state.favorites
+  if (login === myLogin()) return ME.favorites
+  if (FAVS.login !== login) {
+    FAVS = { login, ids: null }
+    const got = (ids) => {
+      if (FAVS.login !== login) return
+      FAVS.ids = ids
+      if (state.favorites === login) render()
+    }
+    api(`/api/favorites?user=${encodeURIComponent(login)}`).then(
+      (r) => got(r.favorites),
+      () => got([])
+    )
+  }
+  return FAVS.ids
+}
+
+// the stars on the page, after signing in or out, or starring something
+function paintFavs() {
+  for (const b of document.querySelectorAll('[data-fav]')) {
+    const on = isFav(b.dataset.fav)
+    b.setAttribute('aria-pressed', on)
+    b.setAttribute('aria-label', favLabel(on))
+    b.title = favLabel(on)
+  }
+}
+
+document.addEventListener('click', async (ev) => {
+  const b = ev.target.closest('[data-fav]')
+  if (!b || b.disabled) return
+  const id = b.dataset.fav
+  b.disabled = true
+  try {
+    await ME_READY
+    if (!ME.user) {
+      location.href = `/auth/login?next=${encodeURIComponent(location.pathname + location.search + location.hash)}`
+      return
+    }
+    ME.favorites = (await api(`/api/favorites/${id}`, { method: isFav(id) ? 'DELETE' : 'PUT' })).favorites
+    paintFavs()
+    if (state.favorites === myLogin()) render()
+  } catch (err) {
+    b.title = err.message
+  } finally {
+    b.disabled = false
+  }
+})
+
 // --- list -----------------------------------------------------------------
 
 function filtered() {
   const words = state.q.toLowerCase().split(/\s+/).filter(Boolean)
+  const favs = state.favorites ? favIds() || [] : null
   const list = DATA.entries.filter((e) => {
+    if (favs && !favs.includes(e.id)) return false
     if (state.kind !== 'all' && e.kind !== state.kind) return false
     if (state.device !== 'all' && !e.devices.includes(state.device)) return false
     if (state.tag && !e.tags.includes(state.tag)) return false
@@ -307,7 +370,7 @@ function card(e) {
     ${pic}
     <div class="head">
       <h3><a href="#/p/${esc(e.id)}">${esc(e.name)}</a></h3>
-      ${isNew(e) ? '<span class="badge new">new</span>' : ''}
+      <span class="headend">${isNew(e) ? '<span class="badge new">new</span>' : ''}${favButton(e)}</span>
     </div>
     <p class="by">by ${authorLink(e)}</p>
     ${e.description ? `<p class="desc">${esc(e.description)}</p>` : ''}
@@ -412,7 +475,7 @@ function render() {
   grid.replaceChildren()
   if (!list.length) {
     grid.style.minHeight = ''
-    grid.innerHTML = EMPTY
+    grid.innerHTML = state.favorites ? `<p class="empty">${favIds() ? 'No favorites match.' : 'Loading…'}</p>` : EMPTY
   } else {
     grid.append(more)
     if (io) io.observe(more)
@@ -427,9 +490,11 @@ function render() {
 // the RSS link follows the list's filters (the feed itself shows every device, with or without files, unless asked)
 function feedLink() {
   const p = new URLSearchParams()
-  for (const k of ['q', 'kind', 'device', 'tag', 'author', 'base', 'deviceId', 'chip']) if (state[k] && state[k] !== 'all' && !(k === 'kind' && state[k] === 'firmware')) p.set(k, state[k])
+  for (const k of ['q', 'kind', 'device', 'tag', 'author', 'base', 'deviceId', 'chip', 'favorites']) if (state[k] && state[k] !== 'all' && !(k === 'kind' && state[k] === 'firmware')) p.set(k, state[k])
   if (state.file === 'yes' && state.kind !== 'tool') p.set('file', 'yes')
   if (state.kind === 'all') p.set('kind', 'all')
+  // (a favorites feed has tools too, unless told otherwise)
+  else if (state.favorites) p.set('kind', state.kind)
   const href = '/feed.xml' + (p.toString() ? '?' + p : '')
   const a = $('#feed')
   if (a) a.href = href
@@ -443,8 +508,8 @@ function summary(list) {
   const kind = { firmware: n === 1 ? 'firmware' : 'firmwares', tool: n === 1 ? 'tool' : 'tools', all: 'firmwares & tools' }[state.kind]
   const authorName = state.author ? DATA.entries.find((e) => authorKey(e) === state.author)?.author || state.author : ''
   const x = (patch, label) => `<a class="chip on" data-f href="${esc(filterUrl(patch))}" title="Remove">${label} <span aria-hidden="true">×</span></a>`
-  const parts = [`<b>${n}</b>`, state.tag ? x({ tag: '' }, esc(state.tag)) : '', state.device !== 'all' ? x({ device: 'all' }, esc(DATA.devices[state.device] || state.device)) : '', esc(kind), state.author ? `by ${x({ author: '' }, esc(authorName))}` : '', state.base ? `built on ${x({ base: '' }, esc(baseName(state.base)))}` : '', state.deviceId ? `with device ID ${x({ deviceId: '' }, esc(state.deviceId))}` : '', state.chip ? `that ${x({ chip: '' }, 'save on newer FM-1s')}` : '', state.file === 'yes' && state.kind !== 'tool' ? `with ${x({ file: 'any' }, state.device === 'all' ? 'a firmware file' : `${esc(DATA.devices[state.device] || state.device)} firmware file`)}` : '', state.q ? `matching ${x({ q: '' }, `“${esc(state.q)}”`)}` : ''].filter(Boolean)
-  const filteredView = ['tag', 'device', 'author', 'base', 'deviceId', 'chip', 'file', 'q', 'kind'].some((k) => state[k] !== DEFAULTS[k])
+  const parts = [`<b>${n}</b>`, state.tag ? x({ tag: '' }, esc(state.tag)) : '', state.device !== 'all' ? x({ device: 'all' }, esc(DATA.devices[state.device] || state.device)) : '', esc(kind), state.author ? `by ${x({ author: '' }, esc(authorName))}` : '', state.base ? `built on ${x({ base: '' }, esc(baseName(state.base)))}` : '', state.deviceId ? `with device ID ${x({ deviceId: '' }, esc(state.deviceId))}` : '', state.chip ? `that ${x({ chip: '' }, 'save on newer FM-1s')}` : '', state.file === 'yes' && state.kind !== 'tool' ? `with ${x({ file: 'any' }, state.device === 'all' ? 'a firmware file' : `${esc(DATA.devices[state.device] || state.device)} firmware file`)}` : '', state.favorites ? `in ${x({ favorites: '' }, `${esc(state.favorites)}'s favorites`)}` : '', state.q ? `matching ${x({ q: '' }, `“${esc(state.q)}”`)}` : ''].filter(Boolean)
+  const filteredView = ['tag', 'device', 'author', 'base', 'deviceId', 'chip', 'file', 'favorites', 'q', 'kind'].some((k) => state[k] !== DEFAULTS[k])
   $('#count').innerHTML = parts.join(' ') + (filteredView ? ` <span class="filter-actions"><button type="button" class="btn small" id="copylink">Copy link</button><a class="btn small ghost" data-f href="${esc(query({ ...DEFAULTS, sort: state.sort }))}">Clear</a></span>` : '')
   const title = $('#count')
     .textContent.replace(/\s*×\s*/g, ' ')
@@ -513,7 +578,9 @@ function controls() {
   const chipBox = state.kind !== 'tool' && ['fm1', 'all'].includes(state.device) ? `<button type="button" class="chip flash" data-c aria-pressed="${!!state.chip}" title="Firmware that keeps its saves on FM-1s with the newer flash chip (0xB36014), read from each package">Saves on newer FM-1s</button>` : ''
   // (firmware with a package for the chosen device, so it can be installed from here or with fm1buddy)
   const fileBox = state.kind !== 'tool' ? `<button type="button" class="chip flash" data-file aria-pressed="${state.file === 'yes'}" title="Only firmware with an installable file (.fwsc) for ${state.device === 'all' ? 'its device' : `the ${esc(DATA.devices[state.device] || state.device)}`}">Has firmware file</button>` : ''
+  const favBox = ME.user ? `<button type="button" class="chip flash" data-favs aria-pressed="${state.favorites === myLogin()}" title="Only what you starred">★ My favorites</button>` : ''
   $('#tags').innerHTML =
+    favBox +
     fileBox +
     chipBox +
     barTags()
@@ -522,7 +589,8 @@ function controls() {
   $('#tags').onclick = (ev) => {
     const b = ev.target.closest('button')
     if (!b) return
-    if (b.dataset.file !== undefined) state.file = state.file === 'yes' ? 'any' : 'yes'
+    if (b.dataset.favs !== undefined) state.favorites = state.favorites === myLogin() ? '' : myLogin()
+    else if (b.dataset.file !== undefined) state.file = state.file === 'yes' ? 'any' : 'yes'
     else if (b.dataset.c !== undefined) state.chip = state.chip ? '' : 'new'
     else state.tag = state.tag === b.dataset.t ? '' : b.dataset.t
     controls()
@@ -598,7 +666,7 @@ function detail(e) {
     <p class="by">by ${authorLink(e)}${e.authorUrl ? ` · <a href="${safe(e.authorUrl)}" target="_blank" rel="noopener">${e.github ? 'GitHub' : 'website'} ↗</a>` : ''}</p>
     ${e.cover ? `<div class="shots"><img class="shot${e.coverIsScreen ? ' screen' : ''}" src="${safe(e.cover)}" ${fallback(e)} alt="" loading="lazy" onerror="picFail(this)" /></div>` : ''}
     ${e.description ? `<p class="lead">${esc(e.description)}</p>` : ''}
-    <div class="actions">${emuFor(e) ? `<a class="btn primary" href="#/try/${esc(e.id)}">▶ Try it in your browser</a>` : ''}${installIt(e)?.href ? `<a class="btn" href="${esc(installIt(e).href)}" title="${esc(installIt(e).title)}">Install the latest</a>` : ''}${links.map((l, i) => ext(l.url, l.label, i === 0 && !emuFor(e) ? 'btn primary' : 'btn')).join('')}<button type="button" class="btn ghost" data-copy="${esc(pageUrl(e))}" title="Its own page: shows its picture when you share it">Copy link</button></div>
+    <div class="actions">${favButton(e)}${emuFor(e) ? `<a class="btn primary" href="#/try/${esc(e.id)}">▶ Try it in your browser</a>` : ''}${installIt(e)?.href ? `<a class="btn" href="${esc(installIt(e).href)}" title="${esc(installIt(e).title)}">Install the latest</a>` : ''}${links.map((l, i) => ext(l.url, l.label, i === 0 && !emuFor(e) ? 'btn primary' : 'btn')).join('')}<button type="button" class="btn ghost" data-copy="${esc(pageUrl(e))}" title="Its own page: shows its picture when you share it">Copy link</button></div>
     ${f.length ? `<h3>Files${e.release?.version ? ` <span class="mono by">${esc(e.release.version)}</span>` : ''}</h3>${fileList(f, e)}${f.some(isPtf) ? PTF_HOWTO : ''}` : ''}
     <div id="history"></div>
     <dl class="facts">
@@ -975,12 +1043,15 @@ function mine() {
         <span class="actions"><a class="btn small" href="#/p/${esc(e.id)}">View</a>${canEdit(e) ? `<a class="btn small primary" href="#/edit/${esc(e.id)}">Edit</a>` : ''}</span></li>`
       )
       .join('')}</ul>
+    <p><a data-f href="${esc(favsUrl(myLogin()))}">★ Your favorites (${ME.favorites.length})</a> <span class="by">· anyone with the link can see them · <a href="/feed.xml?favorites=${esc(myLogin())}">RSS</a></span></p>
     <div class="formbar"><button class="btn" type="button" id="logout">Sign out</button>${ME.user.admin ? '<a class="btn" href="#/admin">Activity</a>' : ''}<a class="btn primary" href="#/new">+ Add a project</a></div>`
   )
   $('#logout').onclick = async () => {
     await api('/auth/logout', { method: 'POST' })
-    ME = { user: null, manages: [] }
+    ME = { user: null, manages: [], favorites: [] }
     account()
+    controls()
+    paintFavs()
     dlg.close()
   }
 }
@@ -1342,7 +1413,12 @@ async function reload() {
   // the list is painted as soon as it arrives; who you are (the session) is a separate request that only
   // changes the header, so it isn't allowed to hold up the grid
   const meP = api('/api/me').catch(() => ({ user: null, manages: [] }))
-  const data = await firmware()
+  let ready
+  ME_READY = new Promise((resolve) => (ready = resolve))
+  const data = await firmware().catch((err) => {
+    ready()
+    throw err
+  })
   DATA = data
   const makers = new Set(DATA.entries.map((e) => (e.github || e.author).toLowerCase()))
   $('#stats').textContent = `${DATA.count} firmwares & tools from ${makers.size} makers. Self-serve: makers sign in with GitHub and keep your own listings up to date.`
@@ -1356,8 +1432,11 @@ async function reload() {
     return
   }
   if (me.user) sessionStorage.removeItem('relogin')
-  ME = me
+  ME = { favorites: [], ...me }
+  ready()
   account()
+  controls()
+  paintFavs()
 }
 
 let t

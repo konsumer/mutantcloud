@@ -593,6 +593,46 @@ a.badge.tag:hover {
   gap: 8px;
 }
 
+.headend {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
+/* the favorite star (above the card's own link) */
+.fav {
+  position: relative;
+  z-index: 1;
+  margin: -6px;
+  padding: 6px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.fav::before {
+  content: '☆';
+}
+
+.fav:hover,
+.fav[aria-pressed='true'] {
+  color: var(--c2);
+}
+
+.fav[aria-pressed='true']::before {
+  content: '★';
+}
+
+.sheet .fav {
+  margin: 0;
+  font-size: 24px;
+}
+
 .by {
   margin: -4px 0 0;
   color: var(--muted);

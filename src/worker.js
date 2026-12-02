@@ -90,6 +90,9 @@ async function route(request, env, ctx, url) {
   if (method !== 'GET' && pathname !== '/api/publish') sameOrigin(request, url)
 
   if (pathname === '/api/me') return me(request, env)
+  if (pathname === '/api/favorites' && method === 'GET') return favoritesResponse(request, env, url)
+  const fav = pathname.match(/^\/api\/favorites\/([a-z0-9-]+)$/)
+  if (fav && (method === 'PUT' || method === 'DELETE')) return setFavorite(request, env, fav[1], method === 'PUT')
   if (pathname === '/api/ids' && method === 'GET') return deviceIdsResponse(env, url)
   if (pathname === '/api/publish' && method === 'POST') return publish(request, env)
   // admins: run the release watcher now (it also runs by itself every 10 minutes)
@@ -268,7 +271,8 @@ async function listResponse(request, env, ctx, url) {
   }
   if (filtered) {
     const whole = await res.json()
-    const entries = whole.entries.filter((e) => matches(e, filter))
+    const favs = filter.favorites ? new Set(await favoritesOf(env, filter.favorites)) : null
+    const entries = whole.entries.filter((e) => (!favs || favs.has(e.id)) && matches(e, filter))
     if (path === '/catalog.json') {
       const cat = catalog(entries, whole.updated)
       // per package: ?device=smk37 keeps only SMK-37 builds, not a firmware's FM1 ones too; ?deviceId= only that ID
@@ -287,6 +291,8 @@ async function listResponse(request, env, ctx, url) {
       res = await cachedJson({ ...whole, filter, count: entries.length, entries })
     }
   }
+  // favorites change whenever their owner likes: always ask again (the ETag keeps that cheap)
+  if (filter.favorites) res.headers.set('cache-control', 'no-cache')
   if (local) {
     // never let the local dev cache keep a list either
     res = new Response(res.body, res)
@@ -339,7 +345,7 @@ ${rows.map((r) => `  <url><loc>${r.loc}</loc>${r.lastmod ? `<lastmod>${r.lastmod
 
 // --- /feed.xml: RSS 2.0 of new listings and versions --------------------------
 // A timeline: one item per version (pre-releases too) and per new listing, newest first. Same filters as
-// /firmware.json; kind defaults to firmware (?kind=all for tools too).
+// /firmware.json; kind defaults to firmware (?kind=all for tools too), or to everything with ?favorites=.
 
 const FEED_SIZE = 50
 const xml = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[c])
@@ -351,7 +357,7 @@ const rfc822 = (iso) => {
 async function feed(request, env, ctx, url) {
   const u = new URL(url)
   u.pathname = '/firmware.json'
-  if (!u.searchParams.get('kind')) u.searchParams.set('kind', 'firmware')
+  if (!u.searchParams.get('kind')) u.searchParams.set('kind', u.searchParams.get('favorites') ? 'all' : 'firmware')
   const list = await (await listResponse(new Request(u), env, ctx, u)).json()
 
   // the timeline: every version of every matching listing, newest first. A listing's first version is its
@@ -418,7 +424,7 @@ async function feed(request, env, ctx, url) {
     'content-type': 'application/rss+xml; charset=utf-8',
     'access-control-allow-origin': '*',
     'access-control-expose-headers': 'etag',
-    'cache-control': env.LOCAL ? 'no-store' : `public, max-age=${LIST_TTL}`,
+    'cache-control': env.LOCAL ? 'no-store' : list.filter?.favorites ? 'no-cache' : `public, max-age=${LIST_TTL}`,
     etag
   }
   if (request.headers.get('if-none-match') === etag) return new Response(null, { status: 304, headers })
@@ -668,6 +674,8 @@ async function callback(request, env, url) {
   }
   const sid = randomId()
   await env.SESSIONS.put(`s:${sid}`, JSON.stringify(user), { expirationTtl: SESSION_TTL })
+  // a renamed GitHub account keeps its favorites
+  await env.DB.prepare('UPDATE favorites SET login = ?1 WHERE user = ?2 AND login <> ?1').bind(gh.login.toLowerCase(), gh.id).run()
   // sign-ins go in the audit log too (no listing), so admins can see who's active
   await audit(env, '', gh.login, 'login')
   const headers = new Headers({ location: next || '/' })
@@ -706,7 +714,37 @@ async function me(request, env) {
   // "mine" never includes everything just because you're an admin
   const manages = (await rows(env)).map(effective).filter((e) => canManage({ ...e, locked: false }, user, []))
   manages.sort((a, b) => a.name.localeCompare(b.name))
-  return json({ user: { login: user.login, name: user.name, avatar: user.avatar, admin }, manages })
+  return json({ user: { login: user.login, name: user.name, avatar: user.avatar, admin }, manages, favorites: await favoritesOf(env, user.login) })
+}
+
+// --- favorites --------------------------------------------------------------
+// What people starred, public by GitHub login (?favorites=konsumer on the site, the JSON and the feed). Only you
+// can change yours. Not part of the cached lists, so nothing to purge.
+
+// newest first
+async function favoritesOf(env, login) {
+  const { results } = await env.DB.prepare('SELECT f.entry FROM favorites f JOIN entries e ON e.id = f.entry WHERE f.login = ? AND e.hidden = 0 ORDER BY f.at DESC').bind(login.toLowerCase()).all()
+  return results.map((r) => r.entry)
+}
+
+// GET /api/favorites (yours), /api/favorites?user=konsumer (anyone's)
+async function favoritesResponse(request, env, url) {
+  const login = (url.searchParams.get('user') || (await requireUser(request, env)).login).slice(0, 100).toLowerCase()
+  return json({ user: login, favorites: await favoritesOf(env, login) }, 200, { 'cache-control': 'no-store' })
+}
+
+// PUT / DELETE /api/favorites/<id> (doing either twice is fine)
+async function setFavorite(request, env, id, on) {
+  const user = await requireUser(request, env)
+  const login = user.login.toLowerCase()
+  if (on) {
+    const row = await env.DB.prepare('SELECT hidden FROM entries WHERE id = ?').bind(id).first()
+    if (!row || row.hidden) throw new HttpError(404, 'no such entry')
+    await env.DB.prepare('INSERT INTO favorites (user, login, entry, at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING').bind(user.id, login, id, new Date().toISOString()).run()
+  } else {
+    await env.DB.prepare('DELETE FROM favorites WHERE user = ? AND entry = ?').bind(user.id, id).run()
+  }
+  return json({ user: login, favorites: await favoritesOf(env, login) })
 }
 
 // --- GitHub repo info (same shape the collector writes) --------------------
@@ -935,7 +973,7 @@ async function remove(request, env, ctx, id) {
   if (collected) {
     await env.DB.prepare('UPDATE entries SET hidden = 1, updated = ? WHERE id = ?').bind(new Date().toISOString(), id).run()
   } else {
-    await env.DB.batch([env.DB.prepare('DELETE FROM entries WHERE id = ?').bind(id), env.DB.prepare('DELETE FROM releases WHERE entry = ?').bind(id)])
+    await env.DB.batch([env.DB.prepare('DELETE FROM entries WHERE id = ?').bind(id), env.DB.prepare('DELETE FROM releases WHERE entry = ?').bind(id), env.DB.prepare('DELETE FROM favorites WHERE entry = ?').bind(id)])
   }
   await audit(env, id, user.login, collected ? 'hide' : 'delete')
   await purge(request, env)

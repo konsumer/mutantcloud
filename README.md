@@ -14,6 +14,7 @@ Every view of the list is a link, and filters combine:
 - `/?author=konsumer&device=fm1`: FM1 firmware by konsumer (`author` is the GitHub login, or the name as a slug for makers without a repo, e.g. `baud-girl`)
 - `/?device=smk37`: everything for the SMK-37
 - `/?base=felucca&tag=drums`: drum firmware built on Felucca
+- `/?favorites=konsumer&kind=all&device=all&file=any`: everything konsumer starred (a GitHub login). Favorites are public.
 - `/?kind=tool`, `/?kind=all`, `&q=search words`, `&sort=added`
 - The site opens on FM1 firmware that has an FM1 file to install (`.fwsc`, or `.ptf` for the Trackers). `?device=all` shows every device, and `?file=any` firmware without a file for that device too (a listing labelled SMK-37 with only an FM1 package isn't shown under `?device=smk37` otherwise).
 - `/fomajam`: one listing's own page. Link previews (Reddit, Discord, Mastodon, X…) show its name, maker, description and picture (the owner's, else the maker's, else its screenshot), so makers can share it as theirs. **Copy link** on a listing gives this address; `/#/p/fomajam` still works too.
@@ -27,6 +28,8 @@ The JSON endpoints take the same filters, so the same query works for apps:
 - `/catalog.json?device=smk37`: only SMK-37 packages. The catalog filters per package, so a firmware's FM1 build isn't included.
 - `/catalog.json?author=konsumer&device=fm1`
 - `/firmware.json?device=smk37&file=yes`: only SMK-37 firmware with an SMK-37 file, as on the site. The endpoints show firmware with or without files unless `file=yes` is asked for; `chip=new` works there too.
+- `/firmware.json?favorites=konsumer`: only konsumer's favorites (works on `/catalog.json` too)
+- `/feed.xml?favorites=konsumer`: new versions of konsumer's favorites (firmware and tools, unless `kind=` says otherwise)
 - `/feed.xml?device=smk37`: RSS of new SMK-37 firmware: a timeline with one item per version (pre-releases too) and per new listing (titled `New:`), with the version's first verified `.fwsc` as the enclosure. It defaults to `kind=firmware`; pass `kind=tool` or `kind=all` for tools. The site's **RSS** link follows its filters, and each listing's page advertises a feed of its maker's work.
 
 One difference: the site opens on FM1 firmware, but the JSON returns every `kind` and every device unless you pass `kind=` or `device=`. Filtered responses echo the `filter` they used and have their own ETag. The matching rules live in `matches()` in `src/entry.js`, which both the worker and the site's links follow.
@@ -147,7 +150,10 @@ Not on GitHub? Sign in and add versions by hand on the site (open your entry, th
 | GET    | `/dl/:id/:file`                      | anyone              | a package one of the listing's versions names, with CORS on, for browser apps (GitHub's downloads have no CORS)      |
 | GET    | `/api/entries/:id/releases`          | anyone              | version history                                                                                                      |
 | GET    | `/api/ids`                           | anyone              | every device ID in use and which listings use it; `?check=FM-1_745` says whether one is free and suggests free ones  |
-| GET    | `/api/me`                            | session             | you, plus entries you can manage                                                                                     |
+| GET    | `/api/me`                            | session             | you, plus entries you can manage and your favorites                                                                  |
+| GET    | `/api/favorites`                     | session             | your favorites, newest first; `?user=konsumer` for anyone's (no session needed)                                      |
+| PUT    | `/api/favorites/:id`                 | session             | star an entry                                                                                                        |
+| DELETE | `/api/favorites/:id`                 | session             | unstar it                                                                                                            |
 | POST   | `/api/entries`                       | session             | add an entry; needs `"confirm": true`, and push access if it has a `repo`                                            |
 | PATCH  | `/api/entries/:id`                   | manager             | edit (only the fields you send); `{"hidden": true}` hides it; `repo` and `{"locked": true}` are admin-only           |
 | DELETE | `/api/entries/:id`                   | manager             | delete (user-added) or hide (collected)                                                                              |
