@@ -1248,6 +1248,8 @@ async function main() {
     const text = `${e.key.split('/')[1]} ${e.name} ${e.description || ''}`
     if (!files.length) return skip(e.release || e.prerelease ? 'a release without files' : 'no release')
     if (!ABOUT_FM1.test(text) || (e.updated || '') < SCENE_START) return skip('not about the FM-1 / SMK-37')
+    // (pytorch_model.bin: a machine learning model's weights)
+    if (files.every((a) => /(model|weights)[^/]*\.bin$/i.test(a.name))) return skip('model weights')
     // a tool (an emulator, an editor, a recovery helper, ...), unless it calls itself firmware
     const firmware = !TOOLISH.test(text) && (/firmware/i.test(text) || files.some((a) => /\.(fwsc|bin|hex)$/i.test(a.name)))
     e.kind = firmware ? 'firmware' : 'tool'
