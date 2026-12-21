@@ -401,6 +401,39 @@ async function fromReddit() {
   return Object.values(leads).map((l) => ({ src: 'reddit', repo: l.repo, name: l.repo.split('/')[1], kind: 'firmware', links: [], found: { reddit: l.post } }))
 }
 
+// --- other people's lists of repos ------------------------------------------
+// Leads only, checked by the same rules as what we find ourselves (never listed on their word):
+// - 2bbb/fm1-firmware-collection crawls GitHub every night: forks judged by their name, and .fwsc files committed in
+//   a repo that never made a release. (The builds it makes itself aren't used: they aren't the makers' files.)
+// - aroum/fm1-custom-fw keeps a table by hand.
+
+const COLLECTION_REPO = '2bbb/fm1-firmware-collection'
+const AROUM_REPO = 'aroum/fm1-custom-fw'
+
+async function fromCollection() {
+  const d = await get(`https://raw.githubusercontent.com/${COLLECTION_REPO}/HEAD/catalog/firmwares.json`)
+  const out = []
+  for (const f of d?.firmwares || []) {
+    const repo = parseRepo(f.repo || '')
+    // (nothing to install, by their look at it: our own GitHub search still finds it once it has a release)
+    if (!repo || !(f.upstream_releases?.length || f.tree_fwsc?.length)) continue
+    out.push({ src: 'collection', repo, name: repo.split('/')[1], kind: 'firmware', links: [], found: { fork: f.fork_of || undefined, pushedAt: f.pushed, branch: f.branch } })
+  }
+  log(`  ${COLLECTION_REPO}: ${out.length} repos with packages`)
+  return out
+}
+
+async function fromAroum() {
+  const md = await get(`https://raw.githubusercontent.com/${AROUM_REPO}/HEAD/README.md`, 'text')
+  const repos = new Map()
+  for (const m of (md || '').matchAll(/https:\/\/github\.com\/[\w.-]+\/[\w.-]+/g)) {
+    const repo = repoOfUrl(m[0])
+    if (repo && repoKey(repo) !== repoKey(AROUM_REPO)) repos.set(repoKey(repo), repo)
+  }
+  log(`  ${AROUM_REPO}: ${repos.size} repos`)
+  return [...repos.values()].map((repo) => ({ src: 'aroum', repo, name: repo.split('/')[1], kind: 'firmware', links: [], found: {} }))
+}
+
 // --- RemoteFM1 builds ------------------------------------------------------
 // Quixotic7/RemoteFM1FW publishes firmwares built as .rfm1 files for RemoteFM1's players (the web player, the iOS and
 // Android apps), with a table of each one's source repo. A listing with that repo gets the file (auto.rfm1), and the
@@ -467,7 +500,7 @@ async function github(repos) {
 // A fork only counts when its main branch has commits of its own and it made a release: forks for a pull request,
 // and copies with nothing changed, are never their own thing.
 
-const SEARCHES = ['m-vave in:name,description,readme', 'mvave in:name,description,readme', 'felucca in:name,description,readme', 'fwsc in:name,description,readme', 'smk-37 in:name,description', 'smk37 in:name,description,readme', '"fm-1" firmware in:name,description,readme', 'fm1 firmware in:name,description,readme', 'topic:fm1', 'topic:mvave', '"polyend tracker" in:name,description,readme', 'tracker-ce in:name,description', 'topic:polyend-tracker']
+const SEARCHES = ['m-vave in:name,description,readme', 'mvave in:name,description,readme', 'felucca in:name,description,readme', 'fwsc in:name,description,readme', 'smk-37 in:name,description', 'smk37 in:name,description,readme', '"fm-1" firmware in:name,description,readme', 'fm1 firmware in:name,description,readme', 'topic:fm1', 'topic:mvave', '"fm-1" sloop in:name,description', '"fm-1" dinghy in:name,description', '"fm-1" groovebox in:name,description', 'fm1 synth in:name,description', '"polyend tracker" in:name,description,readme', 'tracker-ce in:name,description', 'topic:polyend-tracker']
 // what a repo says about itself to be for the FM-1 or SMK-37 (M-VAVE alone is their other gear too; "FM1" next to more
 // digits is other gear: FM150 radios, FM170 modems)
 const ABOUT_FM1 = /fm-?1(?![0-9])|smk-?37|mke-?p37|felucca|sloop|\bfwsc\b/i
@@ -599,9 +632,8 @@ async function forksOf(roots) {
 
 // how many commits a fork's main branch has that its parent's doesn't (null: GitHub couldn't say)
 async function aheadBy(f) {
-  if (!f.branch || !f.parentBranch) return null
   const [owner, name] = f.repo.split('/')
-  const r = await ghRest(`/repos/${f.parent}/compare/${encodeURIComponent(f.parentBranch)}...${owner}:${name}:${encodeURIComponent(f.branch)}?per_page=1`)
+  const r = await ghRest(`/repos/${f.parent}/compare/${encodeURIComponent(f.parentBranch || 'HEAD')}...${owner}:${name}:${encodeURIComponent(f.branch || 'HEAD')}?per_page=1`)
   return r ? r.ahead_by : null
 }
 
@@ -616,9 +648,11 @@ async function fromGithub(roots) {
   const hits = await searchRepos()
   log(`  github search: ${hits.size} repos`)
   const forks = await forksOf([...new Set([...roots, ...[...hits].filter(([, n]) => n > 0).map(([repo]) => repo)])])
-  // a fork that was never pushed to, or never made a release, has nothing to install: not even worth asking
-  const maybe = forks.filter((f) => f.releases > 0 && f.pushedAt > f.createdAt)
-  log(`  github forks: ${forks.length}, with a release of their own: ${maybe.length}`)
+  // a fork that was never pushed to has nothing of its own; one that never made a release might have its package
+  // committed instead, but is only worth asking about if it was given its own name
+  const renamed = (f) => f.repo.split('/')[1].toLowerCase() !== f.parent.split('/')[1].toLowerCase()
+  const maybe = forks.filter((f) => f.pushedAt > f.createdAt && (f.releases > 0 || renamed(f)))
+  log(`  github forks: ${forks.length}, with a release or a name of their own: ${maybe.length}`)
   const items = []
   for (const f of maybe) {
     const c = cache[repoKey(f.repo)]
@@ -649,9 +683,9 @@ const rel = (r) =>
 // --- merge ----------------------------------------------------------------
 
 // sources in order of trust for text fields
-const RANK = { user: 0, firmwarehub: 1, 'fm1-editor': 2, fmdb: 3, github: 4, reddit: 5 }
-// found by us (GitHub discovery, Reddit), not listed on another hub
-const FOUND = new Set(['github', 'reddit'])
+const RANK = { user: 0, firmwarehub: 1, 'fm1-editor': 2, fmdb: 3, github: 4, reddit: 5, aroum: 6, collection: 7 }
+// found by us (GitHub discovery, Reddit, lists of repos), not listed on another hub
+const FOUND = new Set(['github', 'reddit', 'aroum', 'collection'])
 const foundOnly = (e) => e.sources.every((s) => FOUND.has(s))
 
 function keyOf(e) {
@@ -749,7 +783,7 @@ function merge(items) {
     _hubPkg: items.find((i) => i.hubPkg)?.hubPkg,
     _versions: dedupeVersions([...items.flatMap((i) => i.history || []), ...releases]),
     _ids: items.map((i) => i.srcId).filter(Boolean),
-    _found: items.find((i) => i.found)?.found
+    _found: items.find((i) => i.found?.fork)?.found || items.find((i) => i.found)?.found
   }
 }
 
@@ -777,6 +811,8 @@ function applyGithub(e, g) {
     if (latest) e.prerelease = newest
     else e.release = newest
   }
+  // a repo that releases several things (an app next to its firmware): the newest release with a package, not the app's
+  if (foundOnly(e) && !hasFwsc(e.release) && !hasFwsc(e.prerelease)) e.release = all.find((r) => !r.prerelease && hasFwsc(r)) || e.release
   e.added = minDay(e.added, g.createdAt)
   e.updated = maxDay(e.updated, g.pushedAt, e.release?.date)
   return e
@@ -845,6 +881,138 @@ async function findHostedPackages(entries, gh) {
   log(`  packages found on makers' sites: ${fromPages}, in repos: ${fromTree}`)
 }
 
+// 3. committed in a repo that never released a package: its own files only, linked at that commit
+
+// folders and files that hold other people's packages: stock firmware, bootloaders, test fixtures, old versions
+const NOT_OWN_DIR = /(^|\/)(vendor|third[-_]?party|sdk|tests?|fixtures|forks|bundled[^/]*|old|older|archived?|legacy|deprecated|backups?|m-?boot(loader)?|stock|official[^/]*)\//i
+const NOT_OWN_FILE = /u-?boot|m-?boot|bootloader|probe|^(FM-1|SMK-37[^/]*|MKE[^/]*)(_\w+)?\.fwsc$/i
+// M-VAVE's own versions: FM-1_015
+const STOCK_ID = /_0\d\d$/
+// a switcher, emulator, mirror or pack carries other makers' firmware
+const CARRIES = /[eé]mulat|switch|swap|installer|flasher|mirror|\bpack\b|\bhub\b|collection|companion|android|\bios\b|iphone|ipad|reverse[- ]eng|sandbox|template|on your computer/i
+const IS_FIRMWARE = /\bfirmwares? (for|based)\b/i
+const TREES_PER_RUN = 300 // (a workflow's token allows 1000 API requests an hour; the rest wait for the next run)
+const MANY = 4 // more firmwares than this in one repo is a collection of them
+
+// a file's firmware (its name without version and model) and version
+function fileParts(path) {
+  const name = path
+    .split('/')
+    .pop()
+    .replace(/\.fwsc$/i, '')
+  const model = name.match(/smk-?37[-_ ]?(pro|elite)?|mke(-?p37)?/i)?.[0].toLowerCase() || ''
+  const plain = name.replace(/[-_ ]?(smk-?37[-_ ]?(pro|elite)?|mke(-?p37)?)/i, '')
+  // (1.2.3 anywhere in it, else a number at the end: DUB-r39)
+  const m = plain.match(/^(.*?)[-_ .]?v?(\d+(?:\.\d+)+[\w.+-]*)$/i) || plain.match(/^(.*?)[-_ .][vr]?(\d[\w.+-]*)$/i)
+  return { stem: (m?.[1] || plain).toLowerCase(), model, version: m?.[2] }
+}
+
+async function treeOf(repo, ref) {
+  const t = await ghRest(`/repos/${repo}/git/trees/${ref}?recursive=1`)
+  return t ? (t.tree || []).filter((x) => x.type === 'blob' && /\.fwsc$/i.test(x.path)).map((x) => [x.path, x.sha]) : null
+}
+
+// gives entries without a package the newest of each firmware committed in their repo (e.inRepo)
+async function findCommittedPackages(entries, gh, db) {
+  if (!TOKEN) return
+  const cacheFile = new URL('trees.json', OUT)
+  const cache = JSON.parse(await readFile(cacheFile, 'utf8').catch(() => '{}'))
+  const parents = new Map()
+  const fromList = (e) => e.sources.some((s) => s === 'collection' || s === 'aroum')
+  const todo = entries
+    .filter((e) => {
+      if (!e.repo || hasFwsc(e.release) || hasFwsc(e.prerelease)) return false
+      if (db?.repos.has(e.key)) return db.inRepo.has(e.key)
+      const text = `${e.repo.split('/')[1]} ${e.description || ''}`
+      if (!foundOnly(e) || (e.updated || '') < SCENE_START || !(ABOUT_FM1.test(text) || /m-?vave/i.test(text) || fromList(e))) return false
+      if (/\.github\.io$/i.test(e.repo) || (CARRIES.test(text) && !IS_FIRMWARE.test(text))) {
+        e._why = "no release, and a tool or site by what it says (any packages in it aren't looked at)"
+        return false
+      }
+      return true
+    })
+    // known to have one first (listed, or on someone's list), then the most recently worked on
+    .sort((a, b) => !!db?.inRepo.has(b.key) - !!db?.inRepo.has(a.key) || fromList(b) - fromList(a) || (b.updated || '').localeCompare(a.updated || ''))
+  let asked = 0
+  let waiting = 0
+  let found = 0
+  for (const e of todo) {
+    const oid = gh[e.key]?.defaultBranchRef?.target?.oid
+    if (!oid) continue
+    if (cache[e.key]?.oid !== oid) {
+      if (asked >= TREES_PER_RUN) {
+        waiting++
+        continue
+      }
+      asked++
+      const files = await treeOf(e.repo, oid)
+      if (!files) continue
+      cache[e.key] = { oid, files }
+    }
+    let files = cache[e.key].files.filter(([p]) => !NOT_OWN_DIR.test(p) && !NOT_OWN_FILE.test(p.split('/').pop()))
+    // a fork's own files: not those its parent has too
+    const fork = gh[e.key].parent?.nameWithOwner
+    if (files.length && fork) {
+      if (!parents.has(fork)) parents.set(fork, await treeOf(fork, 'HEAD'))
+      const theirs = parents.get(fork)
+      if (!theirs) continue
+      const blobs = new Set(theirs.map(([, sha]) => sha))
+      files = files.filter(([, sha]) => !blobs.has(sha))
+    }
+    // the newest of each firmware, for each model
+    const newest = new Map()
+    for (const [path] of files.sort(([a], [b]) => b.split('/').pop().localeCompare(a.split('/').pop(), undefined, { numeric: true }))) {
+      const f = fileParts(path)
+      const k = `${f.stem}|${f.model}`
+      if (!newest.has(k)) newest.set(k, { path, ...f })
+    }
+    if (!newest.size) continue
+    if (new Set([...newest.values()].map((f) => f.stem)).size > MANY) {
+      e._why = 'no release, and a collection of many firmwares'
+      continue
+    }
+    const list = [...newest.values()]
+    e.release = {
+      version: list.find((f) => f.version)?.version || 'latest',
+      date: day(gh[e.key].pushedAt),
+      url: `https://github.com/${e.repo}/tree/${oid}`,
+      assets: list.slice(0, 12).map((f) => ({ name: f.path.split('/').pop(), url: `https://raw.githubusercontent.com/${e.repo}/${oid}/${f.path.split('/').map(encodeURIComponent).join('/')}` }))
+    }
+    e.inRepo = true
+    found++
+  }
+  await writeFile(cacheFile, JSON.stringify(cache) + '\n')
+  log(`  committed packages: ${found} repos (${asked} looked into${waiting ? `, ${waiting} wait for the next run` : ''})`)
+}
+
+// after the checks: drops the files that are someone else's (listed under another repo, now or in an older version,
+// stock, a fork's build with its parent's device id, or the same file in several repos)
+function keepOwnFiles(entries, db) {
+  const seen = new Map()
+  for (const e of entries) if (e.inRepo) for (const a of e.release.assets) if (a.sha256) seen.set(a.sha256, [...(seen.get(a.sha256) || []), e])
+  // the same file in several repos is nobody's, unless they're all one maker's: then it's the one worked on last
+  const ownerOf = (e) => e.repo.split('/')[0].toLowerCase()
+  const isKeeper = (e, sha) => {
+    const all = seen.get(sha)
+    return all.every((x) => ownerOf(x) === ownerOf(e)) && all.reduce((a, b) => ((b.updated || '') > (a.updated || '') ? b : a)) === e
+  }
+  for (const e of entries) {
+    if (!e.inRepo) continue
+    const me = db?.repos.get(e.key)
+    const theirIds = e._found?.fork ? new Set([...(LISTED_PRODUCTS.get(repoKey(e._found.fork)) || []), ...(db?.products.get(db.repos.get(repoKey(e._found.fork))) || [])]) : new Set()
+    const own = (a) => a.sha256 && a.product && !STOCK_ID.test(a.product) && isKeeper(e, a.sha256) && ![...(db?.shas.get(a.sha256) || [])].some((id) => id !== me) && (me || !LISTED_SHA.has(a.sha256)) && !theirIds.has(a.product)
+    const assets = e.release.assets.filter(own)
+    if (assets.length) e.release.assets = assets
+    else {
+      e.release = null
+      delete e.inRepo
+      e._why = "only other firmwares' packages in the repo"
+      continue
+    }
+    e._versions = [e.release, ...(e._versions || []).filter((v) => v.version !== e.release.version)]
+  }
+}
+
 // --- package checks -------------------------------------------------------
 
 async function checkPackages(entries) {
@@ -909,12 +1077,25 @@ function listed() {
     if (i) spawnSync('sleep', [String(5 * i)])
     out = wrangler(['d1', 'execute', DB_NAME, '--remote', '--json', '--command', 'SELECT id, repo, auto, data FROM entries'], { quiet: true, allowFail: true })
   }
-  if (out === null) return null
+  // every package of every version, and whose it is (an old version of a listed firmware is still that firmware)
+  let files = null
+  for (let i = 0; i < 4 && out !== null && files === null; i++) {
+    if (i) spawnSync('sleep', [String(5 * i)])
+    files = wrangler(['d1', 'execute', DB_NAME, '--remote', '--json', '--command', "SELECT DISTINCT r.entry, json_extract(a.value, '$.sha256') AS sha, json_extract(a.value, '$.product') AS product FROM releases r, json_each(r.assets) a WHERE json_extract(a.value, '$.sha256') IS NOT NULL"], { quiet: true, allowFail: true })
+  }
+  if (out === null || files === null) return null
   const rows = parseJson(out)[0]?.results || []
-  const db = { ids: new Set(), repos: new Map(), loose: new Set(), keys: new Map(), pages: new Set() }
+  const db = { ids: new Set(), repos: new Map(), loose: new Set(), keys: new Map(), pages: new Set(), inRepo: new Set(), shas: new Map(), products: new Map() }
+  const put = (map, k, v) => map.set(k, (map.get(k) || new Set()).add(v))
+  for (const f of parseJson(files)[0]?.results || []) {
+    put(db.shas, f.sha, f.entry)
+    if (f.product) put(db.products, f.entry, f.product)
+  }
   for (const r of rows) {
     const e = { ...JSON.parse(r.auto || '{}'), ...JSON.parse(r.data || '{}') }
     db.ids.add(r.id)
+    // (listed with a package committed in its repo: no releases feed to watch, so the sync looks again)
+    if (r.repo && JSON.parse(r.auto || '{}').inRepo) db.inRepo.add(r.repo)
     for (const repo of [r.repo, e.repo].filter(Boolean)) db.repos.set(repoKey(repo), r.id)
     if (!r.repo && !e.repo && e.name) for (const k of looseKeys(e)) db.loose.add(k)
     if (!r.repo && !e.repo) for (const u of [e.homepage, ...(e.links || []).map((l) => l.url)]) if (u && repoOfUrl(u)) db.pages.add(repoKey(repoOfUrl(u)))
@@ -946,7 +1127,7 @@ async function main() {
   log(`  firmwarehub ${hub.length}, fmdb ${fmdb.length}, fm1-editor ${ed.length}`)
   // (every listing's forks too, so the walk starts from the bases and from everything listed)
   const roots = [...new Set([...Object.values(BASE_REPO_OF).filter(Boolean), ...liveRepos, ...[...hub, ...ed, ...fmdb].map((i) => i.repo).filter(Boolean)])]
-  const found = [...(await fromGithub(roots)), ...(await fromReddit())]
+  const found = [...(await fromGithub(roots)), ...(await fromReddit()), ...(await fromAroum()), ...(await fromCollection())]
 
   const groups = new Map()
   const withRepo = [...hub, ...ed, ...fmdb, ...found].filter((i) => i.repo)
@@ -968,9 +1149,11 @@ async function main() {
     // only what isn't listed yet
     for (const [k, items] of [...groups]) {
       const isRepo = !/^(url|name):/.test(k)
+      if (isRepo && db.inRepo.has(k)) continue
       if (isRepo ? db.repos.has(k) : items.some((i) => looseKeys(i).some((x) => db.loose.has(x)))) groups.delete(k)
     }
-    log(`  ${groups.size} not listed yet`)
+    for (const k of db.inRepo) if (!groups.has(k)) groups.set(k, [{ src: 'github', repo: k, name: k.split('/')[1], kind: 'firmware', links: [], found: {} }])
+    log(`  ${groups.size} not listed yet, or listed with a package committed in the repo`)
   }
 
   // ask GitHub about every repo first: renamed repos collapse into one entry
@@ -987,7 +1170,7 @@ async function main() {
   // (a repo listed under its new name already, after a rename, isn't new either)
   if (!FULL) {
     for (const k of [...canon.keys()]) {
-      if (db.repos.has(k)) {
+      if (db.repos.has(k) && !db.inRepo.has(k)) {
         log(`  skip ${k}: listed already (renamed on GitHub)`)
         canon.delete(k)
       }
@@ -999,9 +1182,20 @@ async function main() {
   for (const e of entries) if (e.repo && gh[e.key] === false && e.sources.every((s) => s === 'user' || s === 'fmdb' || FOUND.has(s))) log(`  skip ${e.repo}: gone from GitHub (deleted or private)`)
   entries = entries.filter((e) => !(e.repo && gh[e.key] === false && e.sources.every((s) => s === 'user' || s === 'fmdb' || FOUND.has(s))))
   for (const e of entries) applyGithub(e, gh[e.key])
+  // (which repo it's a fork of, whoever found it)
+  for (const e of entries) if (foundOnly(e) && gh[e.key]?.parent) e._found = { ...e._found, fork: gh[e.key].parent.nameWithOwner }
   await findHostedPackages(entries, gh)
+  await findCommittedPackages(entries, gh, db)
 
   await checkPackages(entries)
+  keepOwnFiles(entries, db)
+  // forks from other people's lists: with commits of their own only, like the ones we find (fromGithub checked those)
+  for (const e of entries) {
+    if (!foundOnly(e) || db?.repos.has(e.key) || !e._found?.fork || e._found.ahead || !(hasFwsc(e.release) || hasFwsc(e.prerelease))) continue
+    if (!(await aheadBy({ repo: e.repo, parent: e._found.fork }))) e._why = 'a fork without changes of its own'
+  }
+  // a listed one whose file is gone, or couldn't be read this time, stays as it is
+  if (!FULL) entries = entries.filter((e) => !db.repos.has(e.key) || hasFwsc(e.release) || hasFwsc(e.prerelease))
 
   // what GitHub discovery alone found is listed automatically, or not at all (nobody reviews a queue):
   // - firmware: its latest release has an installable FM-1 / SMK-37 package (or a Polyend Tracker .ptf) that isn't a listed file
@@ -1019,12 +1213,16 @@ async function main() {
     }
   }
   const skipped = {}
-  const skip = (why) => {
-    skipped[why] = (skipped[why] || 0) + 1
-    return false
-  }
+  // (which repo was skipped for what: data/skipped.json)
+  const why = {}
   entries = entries.filter((e) => {
+    const skip = (reason) => {
+      skipped[reason] = (skipped[reason] || 0) + 1
+      if (reason !== 'no release') why[e.repo || e.key] = reason
+      return false
+    }
     if (!foundOnly(e) || db?.repos.has(e.key)) return true
+    if (e._why) return skip(e._why)
     // (a listing without a repo whose page is this repo's github.io site is this firmware)
     if (db?.pages.has(e.key)) return skip('listed already, by its page')
     const fork = e._found?.fork
@@ -1034,6 +1232,8 @@ async function main() {
     const mine = pkgs(e)
     if (mine.length) {
       if (mine.every((a) => LISTED_SHA.has(a.sha256))) return skip('a copy of a listed package')
+      // (several listed firmwares' packages in one release: a mirror)
+      if (new Set(mine.flatMap((a) => [...(db?.shas.get(a.sha256) || [])])).size > 2) return skip("a pack of other firmwares' packages")
       // under its parent's name: its own firmware only with a device id of its own (a build of the parent keeps the
       // parent's), and then named after its owner too, so it isn't taken for the original
       if (sameName) {
@@ -1059,7 +1259,8 @@ async function main() {
     if (!e.devices.length) e.devices = ['fm1']
     return true
   })
-  const listedNow = entries.filter(foundOnly)
+  await writeFile(new URL('skipped.json', OUT), JSON.stringify(why, null, 1) + '\n')
+  const listedNow = entries.filter((e) => foundOnly(e) && !db?.repos.has(e.key))
   log(
     `  github + reddit discovery: listing ${listedNow.filter((e) => e.kind === 'firmware').length} firmwares and ${listedNow.filter((e) => e.kind === 'tool').length} tools; skipped ${
       Object.entries(skipped)
@@ -1088,6 +1289,7 @@ async function main() {
     delete e._versions
     delete e._vsrc
     delete e._found
+    delete e._why
     for (const k of Object.keys(e)) if (e[k] === undefined || e[k] === null) delete e[k]
   }
   entries.sort((a, b) => a.id.localeCompare(b.id))
@@ -1136,7 +1338,8 @@ async function main() {
   }
   await writeFile(new URL('auto.sql', OUT), sql.join('\n') + '\n')
   const by = (k) => entries.filter(k).length
-  if (!FULL) log(entries.length ? `${entries.length} new: ${entries.map((e) => e.name).join(', ')}` : 'nothing new to add')
+  const fresh = entries.filter((e) => !db?.repos.has(repoKey(e.repo || '')))
+  if (!FULL) log(fresh.length ? `${fresh.length} new: ${fresh.map((e) => e.name).join(', ')}` : 'nothing new to add')
   log(`wrote ${entries.length} entries (${by((e) => e.kind === 'tool')} tools, ${by((e) => e.devices.includes('smk37'))} on SMK-37, ${by((e) => !e.repo)} without a repo)`)
 }
 
