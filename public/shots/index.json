@@ -1058,5 +1058,11 @@
     "product": "SMK-37 Pro_022",
     "version": "022",
     "v": "bb793d7f"
+  },
+  "subvave": {
+    "sha256": "3d4fdb8c27e549428470278d514e20254e0296e6a0d5127737c722b67c2e74e0",
+    "product": "FM-1_952",
+    "version": "0.2",
+    "v": "7986ce7b"
   }
 }
