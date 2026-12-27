@@ -48,7 +48,9 @@ async function emulator() {
   const token = ghToken()
   const headers = { ...UA, accept: 'application/vnd.github+json', ...(token ? { authorization: `Bearer ${token}` } : {}) }
   const rel = await (await fetch('https://api.github.com/repos/joakimeriksson/fm1-emu/releases/latest', { headers })).json()
-  const asset = rel.assets?.find((a) => a.name.startsWith('fm1-emu-') && a.name.endsWith(`-${plat}-${cpu}.tar.gz`))
+  // (Mac builds are one universal file since v0.6.0)
+  const build = (c) => rel.assets?.find((a) => a.name.startsWith('fm1-emu-') && a.name.endsWith(`-${plat}-${c}.tar.gz`))
+  const asset = build(cpu) || build('universal')
   if (!asset) throw new Error(`fm1-emu ${rel.tag_name} has no ${plat}-${cpu} build: build it and set FM1_EMU`)
   const dir = join(CACHE, 'fm1-emu', rel.tag_name)
   const found = existsSync(dir) && (await findFile(dir, 'fm1-emu'))
